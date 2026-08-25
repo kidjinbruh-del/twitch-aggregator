@@ -1,0 +1,87 @@
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  # ---------------------------------------------------------------
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Backend syntax & imports
+        uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - run: |
+          pip install -r backend/requirements.txt
+          python -m compileall backend/app
+          python - <<'EOF'
+          import sys; sys.path.insert(0, 'backend')
+          from app import main
+          print('import OK')
+          EOF
+
+      - name: Frontend build
+        uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - run: |
+          cd frontend && npm ci && npm run build
+
+  # ---------------------------------------------------------------
+  docker:
+    needs: test
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ env.IMAGE }}:latest
+            ${{ env.IMAGE }}:${{ github.sha }}
+
+  # ---------------------------------------------------------------
+  deploy:
+    needs: docker
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production        # ручное подтверждение в настройках репо
+    steps:
+      - name: Rolling deploy over SSH
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          script: |
+            set -e
+            cd /opt/twitchagg
+            git pull --ff-only
+            docker compose pull app
+            docker compose up -d --no-deps app
+            echo "Ждём готовности нового контейнера..."
+            for i in $(seq 1 30); do
+              sleep 2
+              if curl -fsS http://127.0.0.1:8000/readyz >/dev/null; then
+                echo "readyz OK — деплой успешен"; exit 0
+              fi
+            done
+            echo "!!! Новый контейнер не прошёл readiness — ОТКАТ"
+            docker compose up -d --no-deps --force-recreate --pull never app
+            exit 1

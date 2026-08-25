@@ -1,0 +1,15 @@
+# Caddy: automatic HTTPS (Let's Encrypt) + reverse proxy + WebSocket support.
+# Replace your-domain.com with the real domain before `docker compose up`.
+
+your-domain.com {
+	encode gzip
+
+	# Monitoring dashboards — закрыть паролем или ограничить по IP перед публикацией
+	@grafana path /grafana* /prometheus*
+	handle @grafana {
+		reverse_proxy grafana:3000
+	}
+
+	# API, WebSocket и всё остальное -> FastAPI (он же раздаёт SPA)
+	reverse_proxy app:8080
+}

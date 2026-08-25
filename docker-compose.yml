@@ -1,0 +1,89 @@
+services:
+  app:
+    build: .
+    container_name: twitch-agg
+    restart: unless-stopped
+    volumes:
+      # SQLite database + logs survive container rebuilds
+      - ./backend/data:/app/backend/data
+      # Optional: authenticated IRC session for silent-viewer rosters
+      # - ./.env:/app/backend/.env:ro
+    environment:
+      - HOST=0.0.0.0
+      - BACKEND_PORT=8080
+    expose:
+      - "8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8080/healthz', timeout=5)"]
+      interval: 30s
+      timeout: 7s
+      retries: 3
+      start_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  backup:
+    image: python:3.11-slim
+    container_name: twitch-agg-backup
+    restart: unless-stopped
+    depends_on:
+      - app
+    volumes:
+      - ./backend/data:/data
+      - ./deploy/backup.py:/backup.py:ro
+    entrypoint: ["sh", "-c", "while true; do python /backup.py || true; sleep 3600; done"]
+    logging:
+      driver: json-file
+      options:
+        max-size: "2m"
+        max-file: "3"
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    container_name: twitch-agg-prometheus
+    restart: unless-stopped
+    volumes:
+      - ./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./deploy/alert.rules.yml:/etc/prometheus/alert.rules.yml:ro
+      - prom_data:/prometheus
+    expose:
+      - "9090"
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    container_name: twitch-agg-grafana
+    restart: unless-stopped
+    depends_on:
+      - prometheus
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_PASSWORD:-changeme}
+      - GF_USERS_ALLOW_SIGN_UP=false
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./deploy/grafana-datasource.yml:/etc/grafana/provisioning/datasources/ds.yml:ro
+    expose:
+      - "3000"
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: twitch-agg-caddy
+    restart: unless-stopped
+    depends_on:
+      - app
+      - grafana
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:
+  prom_data:
+  grafana_data:

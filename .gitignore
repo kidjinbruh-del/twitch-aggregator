@@ -1,0 +1,33 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# --- Node / frontend build ---
+node_modules/
+frontend/dist/
+
+# --- Runtime data (live database, logs, backups) ---
+backend/data/
+!backend/data/.gitkeep
+
+# --- Secrets & local config ---
+.env
+.env.*
+!.env.example
+
+# --- Test artifacts ---
+tests/e2e/screenshots/
+tests/e2e/report.json
+.pytest_cache/
+
+# --- OS / editor noise ---
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# --- AI tool session logs ---
+.deep-copilot/

@@ -1,0 +1,81 @@
+---
+# Только ingress-контроллер может стучаться в приложение; наружу — ничего.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: app-netpol
+  namespace: twitch-agg
+spec:
+  podSelector:
+    matchLabels: { app: twitch-agg }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: ingress-nginx }
+      ports: [{ port: 8000 }]
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: monitoring }
+      ports: [{ port: 8000 }]
+  egress:
+    # DNS
+    - to: [{ namespaceSelector: {} }]
+      ports: [{ protocol: UDP, port: 53 }, { protocol: TCP, port: 53 }]
+    # Twitch GraphQL / IRC / внешние лог-сервисы
+    - to: [{ ipBlock: { cidr: 0.0.0.0/0, except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16] } }]
+      ports: [{ protocol: TCP, port: 443 }]
+---
+# Backup job: nightly sqlite snapshot to the same PVC (retention inside script)
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: db-backup
+  namespace: twitch-agg
+spec:
+  schedule: "17 3 * * *"   # daily 03:17 UTC
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: OnFailure
+          containers:
+            - name: backup
+              image: python:3.11-slim
+              command: ["python", "/usr/local/bin/backup.py"]
+              volumeMounts:
+                - { name: data, mountPath: /data }
+                - { name: script, mountPath: /usr/local/bin/backup.py, subPath: backup.py }
+          volumes:
+            - name: data
+              persistentVolumeClaim: { claimName: data-pvc }
+            - name: script
+              configMap: { name: backup-script }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: backup-script
+  namespace: twitch-agg
+data:
+  backup.py: |
+    import gzip, sqlite3, time
+    from datetime import datetime
+    from pathlib import Path
+    DB = Path("/data/twitch_aggregator.db"); OUT = Path("/data/backups")
+    RET = 14
+    if not DB.exists():
+        raise SystemExit("db missing")
+    OUT.mkdir(exist_ok=True)
+    stamp = datetime.utcnow().strftime("%Y%m%d-%H%M")
+    gz = OUT / f"db-{stamp}.sqlite.gz"; tmp = OUT / f"tmp-{stamp}"
+    src = sqlite3.connect(f"file:{DB}?mode=ro", uri=True); dst = sqlite3.connect(str(tmp))
+    with src, dst: src.backup(dst)
+    dst.close(); src.close()
+    with open(tmp, "rb") as fi, gzip.open(gz, "wb", 6) as fo: fo.write(fi.read())
+    tmp.unlink()
+    cut = time.time() - RET * 86400
+    for old in OUT.glob("db-*.sqlite.gz"):
+        if old.stat().st_mtime < cut: old.unlink()
+    print("backup ok:", gz.name)

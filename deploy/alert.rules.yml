@@ -1,0 +1,42 @@
+groups:
+  - name: twitch-agg-slo
+    rules:
+      - alert: AppDown
+        expr: up{job="twitch-agg"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Приложение недоступно >1 минуты"
+          runbook: RUNBOOK.md#site-down
+
+      - alert: HighErrorRate
+        expr: |
+          sum(rate(http_requests_total{code=~"5.."}[5m]))
+          / clamp_min(sum(rate(http_requests_total[5m])), 0.001) > 0.02
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Доля 5xx выше 2% в течение 5 минут (SLO burn)"
+          runbook: RUNBOOK.md#errors
+
+      - alert: SlowEndpointP95
+        expr: |
+          histogram_quantile(0.95,
+            sum by (route, le) (rate(http_request_duration_seconds_bucket[10m]))) > 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "p95 латентность маршрута {{ $labels.route }} > 1s"
+          runbook: RUNBOOK.md#slow
+
+      - alert: ParserSilent
+        expr: |
+          sum(rate(http_requests_total{code="200",route="/api/analytics/overview"}[30m])) == 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Нет обращений к API 30 минут — проверьте, жив ли трафик/парсер"

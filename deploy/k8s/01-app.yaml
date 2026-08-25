@@ -1,0 +1,100 @@
+# =============================================================================
+# Twitch Aggregator — production K8s manifests
+# Применение: kubectl apply -f deploy/k8s/
+# Для продвинутого управления версиями оберните в Helm (values.yaml очевидны).
+# =============================================================================
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: twitch-agg
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: app
+  namespace: twitch-agg
+  labels: { app: twitch-agg }
+spec:
+  replicas: 2                      # zero-downtime rolling update by default
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }
+  selector:
+    matchLabels: { app: twitch-agg }
+  template:
+    metadata:
+      labels: { app: twitch-agg }
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+      containers:
+        - name: app
+          image: ghcr.io/OWNER/twitch-agg:latest   # <- ваш образ из CI
+          ports: [{ containerPort: 8000 }]
+          env:
+            - { name: HOST, value: "0.0.0.0" }
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits:   { cpu: "1",  memory: 1Gi }
+          livenessProbe:
+            httpGet: { path: /healthz, port: 8000 }
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          readinessProbe:
+            httpGet: { path: /readyz, port: 8000 }
+            initialDelaySeconds: 8
+            periodSeconds: 10
+          volumeMounts:
+            - { name: data, mountPath: /app/backend/data }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false
+            capabilities: { drop: ["ALL"] }
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: data-pvc
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: data-pvc
+  namespace: twitch-agg
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: { requests: { storage: 5Gi } }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: app
+  namespace: twitch-agg
+spec:
+  selector: { app: twitch-agg }
+  ports: [{ port: 80, targetPort: 8000 }]
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: app-hpa
+  namespace: twitch-agg
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: app }
+  minReplicas: 2
+  maxReplicas: 6
+  metrics:
+    - type: Resource
+      resource: { name: cpu, target: { type: Utilization, averageUtilization: 70 } }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: app-pdb
+  namespace: twitch-agg
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: { app: twitch-agg }
