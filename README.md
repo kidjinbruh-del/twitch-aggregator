@@ -1,6 +1,6 @@
 # Twitch Aggregator
 
-![Twitch Aggregator](docs/preview.svg)
+![Twitch Aggregator](docs/preview.png)
 
 **Локальная платформа мониторинга и форензики накрутки зрителей на Twitch**
 
